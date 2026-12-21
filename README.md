@@ -1,7 +1,7 @@
 BPM Library: Inherit
 ====================
 
-Share bpm libraries, functions and variables with new Bash processes, such as `bash -c`, `xargs` and `find -exec`. Uses [bpm](https://github.com/bpm-rocks/bpm) for packaging.
+Share bpm libraries, functions and variables with new Bash processes, such as `bash -c`, `xargs` and `find -exec`. Uses [bpm](https://github.com/bpm-rocks/bpm) 2 for packaging.
 
 Subshells (`$(...)`, `( ... )` and pipelines) are copies of your script, so they already have every function and variable. A new Bash process does not: `bash -c`, another Bash script, or Bash started by `xargs` or `find -exec` starts empty. This library fixes that.
 
@@ -21,7 +21,7 @@ Installation
 Add to your `bpm.ini` file the following dependency.
 
     [dependencies]
-    inherit=*
+    inherit=^1.0.0
 
 Run `bpm install` to add the library. Finally, use it in your scripts.
 
@@ -29,21 +29,35 @@ Run `bpm install` to add the library. Finally, use it in your scripts.
     . bpm
     bpm::include inherit
 
+`inherit::libraries` needs bpm at run time, so the library is meant for bpm. `inherit::functions` and `inherit::variables` also work when `libinherit` is sourced on its own.
+
 
 Which function to use
 =====================
 
-* `inherit::libraries` is the one to use with bpm. It sets `BASH_ENV`, so every new non-interactive Bash loads the libraries again from their files, with their global variables (arrays too) and the libraries they need, in the right order.
+* `inherit::libraries` is the one to use with bpm. It sets `BASH_ENV`, so every new non-interactive Bash loads bpm and the libraries again from their files, with their global variables (arrays too) and the libraries they need (from each library's `bpm.ini`), in the right order.
 * `inherit::functions` and `inherit::variables` export single functions and variables (`export -f` and `export`). Use them for your own functions, and in scripts made by `bpm bundle`.
 
 
 Scripts made with `bpm bundle`
 ------------------------------
 
-A bundle has every library built in and works without `bpm` installed. A new process has nothing to load the libraries from, so `inherit::libraries` prints an error, returns 2 and changes nothing. Export the functions instead, including those of the libraries they need, and the variables (arrays can not be exported):
+A bundle has every library built in and works without bpm. A new process has nothing to load the libraries from, so in a bundle `inherit::libraries` prints an error, returns 2 and changes nothing (it sees that `bpm::include` is not defined). It does not try to export the bundled functions instead: it can not tell which functions and variables belong to which library, and arrays can not be exported, so children would break in confusing ways. Export what the children need yourself, including the functions of the libraries they need, and the variables:
 
     inherit::functions 'log::*' 'array::*' 'string::*' 'assign::*' 'is::*'
     inherit::variables 'LOG_*'
+
+`bpm bundle` accepts the library. It warns that `inherit` uses `bpm::include`; that is the call that `inherit::libraries` skips in a bundle.
+
+
+Requirements
+============
+
+* bpm 2.0.0 or newer (`bpm=>=2.0.0 <3.0.0` in `bpm.ini`). bpm 1.x is not supported.
+* Bash 3.2 or newer. Tested with Bash 3.2 and 5.3.
+* No runtime dependencies.
+
+This is the first release, so there is nothing to upgrade from.
 
 
 Caveats
@@ -117,7 +131,7 @@ The libraries are loaded here first with `bpm::include`, so a name that can not 
 
 The `bash-env` file loads `bpm` from `INHERIT_BPM` and then includes each library with `bpm::include`, which looks for it starting at this package's folder (normally the same `bpm-modules` folder as the libraries the script uses), then in `~/.bpm` and the system folders.
 
-A script made by `bpm bundle` has no `bpm` and no library files that a new process could load, so this returns 2 there and changes nothing. Use `inherit::functions` and `inherit::variables` instead.
+This needs bpm 2: the script must have loaded bpm (`. bpm`), and the libraries' dependencies come from their `bpm.ini` files. A script made by `bpm bundle` has no `bpm` and no library files that a new process could load, so this returns 2 there and changes nothing. Use `inherit::functions` and `inherit::variables` instead.
 
 Examples
 
@@ -129,7 +143,7 @@ Examples
     # Each "bash" here has log::info and the libraries it needs.
     printf '%s\n' one two | xargs -n 1 bash -c 'log::info "Got $1"' _
 
-Returns true (0) on success. Returns false (1) when no name is given, a name has characters other than letters, numbers, `_` and `-`, or a library can not be loaded. Returns 2 when this runs from a bundle, when `bpm` is not on `PATH`, or when the path of the `bash-env` file or the exported `BASH_ENV` has `$` or a backquote in it (Bash expands those in `BASH_ENV`, the `bash-env` file does not). `BASH_ENV` and the `INHERIT_` variables are not changed when this does not return 0.
+Returns true (0) on success. Returns false (1) when no name is given, a name has characters other than letters, numbers, `_` and `-`, or a library can not be loaded. Returns 2 when bpm is not loaded (as in a bundle), when the `bash-env` file is missing, when `bpm` is not on `PATH`, or when the path of the `bash-env` file or the exported `BASH_ENV` has `$` or a backquote in it (Bash expands those in `BASH_ENV`, the `bash-env` file does not). `BASH_ENV` and the `INHERIT_` variables are not changed when this does not return 0.
 
 
 `inherit::variables()`

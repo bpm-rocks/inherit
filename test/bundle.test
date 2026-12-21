@@ -52,5 +52,5 @@ unittest::case::libraries-fails-functions-work() {
     result=$(cd / && PATH=$tempDir/bin bash "$project/bundled" 2> "$tempDir/stderr")
 
     # The array can not be exported, so the child does not have it.
-    [[ "$result" == "libraries 2|unset|unset"$'\n'"functions 0"$'\n'"variables 0"$'\n'"INFO: red"$'\n'"red|unset" ]] && grep -q 'bpm bundle' "$tempDir/stderr"
+    [[ "$result" == "libraries 2|unset|unset"$'\n'"functions 0"$'\n'"variables 0"$'\n'"INFO: red"$'\n'"red|unset" ]] && grep -q 'bpm is not loaded' "$tempDir/stderr"
 }

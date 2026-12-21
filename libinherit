@@ -1,14 +1,13 @@
 #!/usr/bin/env bash
-
-# bpm is found on PATH at runtime, so ShellCheck can not follow it.
-# shellcheck disable=SC1091
-. bpm
+# Share bpm libraries, functions and variables with new Bash processes.
+# This file only defines things; load it with `bpm::include inherit`.
 
 # The file that `inherit::libraries` puts in `BASH_ENV`. It is shipped next to
 # this file. bpm's include wrapper changes to the package's folder before
 # loading this file, so a relative BASH_SOURCE is resolved against $PWD.
 # Inside a bundle made by "bpm bundle", BASH_SOURCE is the bundle and there
-# is no such file; `inherit::libraries` checks for that.
+# is no such file; `inherit::libraries` checks for that. This only sets
+# variables, so loading the library runs no commands.
 INHERIT_LOADER=${BASH_SOURCE[0]-}
 
 if [[ "$INHERIT_LOADER" == */* ]]; then
@@ -178,8 +177,10 @@ inherit::functions() {
 # package's folder (normally the same `bpm-modules` folder as the libraries
 # the script uses), then in `~/.bpm` and the system folders.
 #
-# A script made by `bpm bundle` has no `bpm` and no library files that a
-# new process could load, so this returns 2 there and changes nothing. Use
+# This needs bpm 2: the script must have loaded bpm (`. bpm`), and the
+# libraries' dependencies come from their `bpm.ini` files. A script made by
+# `bpm bundle` has no `bpm` and no library files that a new process could
+# load, so this returns 2 there and changes nothing. Use
 # `inherit::functions` and `inherit::variables` instead.
 #
 # Examples
@@ -194,8 +195,8 @@ inherit::functions() {
 #
 # Returns true (0) on success. Returns false (1) when no name is given, a
 # name has characters other than letters, numbers, `_` and `-`, or a library
-# can not be loaded. Returns 2 when this runs from a bundle, when `bpm` is
-# not on `PATH`, or when the path of the `bash-env` file or the exported
+# can not be loaded. Returns 2 when bpm is not loaded (as in a bundle),
+# when the `bash-env` file is missing, when `bpm` is not on `PATH`, or when the path of the `bash-env` file or the exported
 # `BASH_ENV` has `$` or a backquote in it (Bash expands those in `BASH_ENV`,
 # the `bash-env` file does not). `BASH_ENV` and the `INHERIT_` variables are
 # not changed when this does not return 0.
@@ -219,8 +220,10 @@ inherit::libraries() {
         fi
     done
 
-    if [[ "${bpm_include_inherit-}" == bundled || ! -f "$INHERIT_LOADER" ]]; then
-        echo "inherit::libraries: inherit is part of a bundle made by \"bpm bundle\" (or its bash-env file is missing), so new Bash processes can not load libraries. Use inherit::functions and inherit::variables instead." >&2
+    # A bundle made by "bpm bundle" has no bpm::include, and its
+    # BASH_SOURCE is the bundle, which has no bash-env file next to it.
+    if ! declare -F bpm::include > /dev/null || [[ ! -f "$INHERIT_LOADER" ]]; then
+        echo "inherit::libraries: bpm is not loaded (as in a script made by \"bpm bundle\") or the bash-env file is missing, so new Bash processes can not load libraries. Load bpm first with \". bpm\", or use inherit::functions and inherit::variables instead." >&2
 
         return 2
     fi
