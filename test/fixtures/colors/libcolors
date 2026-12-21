@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Test fixture: a small library with global variables (one of them an array,
+# which can not be exported) and a dependency on log.
+
+# bpm is found on PATH at runtime, so ShellCheck can not follow it.
+# shellcheck disable=SC1091
+. bpm
+bpm::include log
+
+COLORS_RED=red
+COLORS_LIST=(red green blue)
+
+colors::count() {
+    echo "${#COLORS_LIST[@]}"
+}
+
+colors::red() {
+    log::info "$COLORS_RED"
+}

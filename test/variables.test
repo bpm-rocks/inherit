@@ -1,0 +1,129 @@
+#!/usr/bin/env bash
+
+# bpm and the library are sourced from paths ShellCheck can not follow.
+# shellcheck disable=SC1091
+. bpm
+bpm::include unittest
+unittest::run
+
+unittest::setup() {
+    . ../libinherit
+
+    tempDir=$(mktemp -d "${TMPDIR:-/tmp}/inherit-test.XXXXXX") || return 1
+
+    # Globals, like a library would set. They are not exported yet. Only the
+    # child shells use them, which ShellCheck can not see.
+    # shellcheck disable=SC2034
+    SAMPLE_ONE=1
+    # shellcheck disable=SC2034
+    SAMPLE_TWO="Apple and banana"
+    SAMPLE_LIST=(a b)
+    # shellcheck disable=SC2034
+    OTHER_ONE=other
+}
+
+unittest::teardown() {
+    rm -rf "$tempDir"
+}
+
+unittest::case::bash-c() {
+    local result
+
+    inherit::variables 'SAMPLE_*'
+    result=$(bash -c 'echo "$SAMPLE_ONE|$SAMPLE_TWO|${OTHER_ONE-unset}"')
+
+    [[ "$result" == "1|Apple and banana|unset" ]]
+}
+
+unittest::case::several-patterns() {
+    local result
+
+    inherit::variables SAMPLE_ONE 'OTHER_*'
+    result=$(bash -c 'echo "$SAMPLE_ONE|${SAMPLE_TWO-unset}|$OTHER_ONE"')
+
+    [[ "$result" == "1|unset|other" ]]
+}
+
+unittest::case::xargs() {
+    local result
+
+    inherit::variables 'SAMPLE_*'
+    result=$(printf '%s\n' x | xargs -n 1 bash -c 'echo "$1$SAMPLE_ONE"' _)
+
+    [[ "$result" == "x1" ]]
+}
+
+unittest::case::find-exec() {
+    local result
+
+    touch "$tempDir/file.txt"
+    inherit::variables 'SAMPLE_*'
+    result=$(find "$tempDir" -name '*.txt' -exec bash -c 'echo "$SAMPLE_TWO"' _ {} \;)
+
+    [[ "$result" == "Apple and banana" ]]
+}
+
+unittest::case::other-programs() {
+    local result
+
+    inherit::variables 'SAMPLE_*'
+    result=$(env)
+
+    [[ "$result" == *"SAMPLE_ONE=1"* ]]
+}
+
+unittest::case::arrays-are-skipped() {
+    local result
+
+    if inherit::variables SAMPLE_LIST; then
+        return 1
+    fi
+
+    result=$(bash -c 'echo "${SAMPLE_LIST-unset}"')
+
+    [[ "$result" == unset ]]
+}
+
+unittest::case::arrays-skipped-others-exported() {
+    local result
+
+    inherit::variables 'SAMPLE_*'
+    result=$(declare -p SAMPLE_LIST)
+
+    [[ "$result" != "declare -"*x* ]]
+}
+
+unittest::case::no-patterns() {
+    if inherit::variables; then
+        return 1
+    fi
+}
+
+unittest::case::empty-pattern() {
+    if inherit::variables ''; then
+        return 1
+    fi
+}
+
+unittest::case::pattern-matches-nothing() {
+    local result
+
+    if inherit::variables 'NOTHING_*' 'OTHER_*'; then
+        return 1
+    fi
+
+    # The other pattern was still used.
+    result=$(bash -c 'echo "$OTHER_ONE"')
+
+    [[ "$result" == "other" ]]
+}
+
+unittest::case::pattern-is-not-run() {
+    # The single quotes are on purpose: the code must not run.
+    # shellcheck disable=SC2016
+    if inherit::variables 'z[$(touch "$tempDir/ran")]' '$(touch "$tempDir/ran")'; then
+        return 1
+    fi
+
+    [[ ! -e "$tempDir/ran" ]]
+}

@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+
+# bpm and the library are sourced from paths ShellCheck can not follow.
+# shellcheck disable=SC1091
+# The scripts in single quotes run in other shells on purpose.
+# shellcheck disable=SC2016
+. bpm
+bpm::include unittest
+unittest::run
+
+unittest::setup() {
+    . fixtures/project
+
+    tempDir=$(mktemp -d "${TMPDIR:-/tmp}/inherit-test.XXXXXX") || return 1
+    project="$tempDir/project"
+    fixture::makeProject "$project"
+    unset BASH_ENV INHERIT_BPM INHERIT_LIBRARIES INHERIT_PREVIOUS_BASH_ENV
+}
+
+unittest::teardown() {
+    rm -rf "$tempDir"
+}
+
+unittest::case::unsets-everything() {
+    local result
+
+    result=$(fixture::run '
+        bpm::include inherit
+        inherit::libraries colors
+        inherit::clear
+        echo "$?|${BASH_ENV-unset}|${INHERIT_BPM-unset}|${INHERIT_LIBRARIES-unset}|${INHERIT_PREVIOUS_BASH_ENV-unset}"
+        bash -c '\''colors::count'\'' || echo gone
+    ' 2> /dev/null)
+
+    [[ "$result" == "0|unset|unset|unset|unset"$'\n'"gone" ]]
+}
+
+unittest::case::restores-previous-bash-env() {
+    local result
+
+    printf '%s\n' 'echo previous' > "$tempDir/previous"
+    BASH_ENV=$tempDir/previous
+    export BASH_ENV
+    result=$(fixture::run '
+        bpm::include inherit
+        inherit::libraries colors
+        inherit::clear
+        echo "$BASH_ENV"
+        bash -c '\''type colors::count &> /dev/null || echo gone'\''
+    ' 2>&1)
+
+    [[ "$result" == "previous"$'\n'"$tempDir/previous"$'\n'"previous"$'\n'"gone" ]]
+}
+
+unittest::case::keeps-bash-env-set-later() {
+    local result
+
+    result=$(fixture::run '
+        bpm::include inherit
+        inherit::libraries colors
+        BASH_ENV=/somewhere/else
+        inherit::clear
+        echo "$BASH_ENV|${INHERIT_LIBRARIES-unset}"
+    ' 2>&1)
+
+    [[ "$result" == "/somewhere/else|unset" ]]
+}
+
+unittest::case::nothing-to-clear() {
+    local result
+
+    result=$(fixture::run '
+        bpm::include inherit
+        inherit::clear
+        echo "$?|${BASH_ENV-unset}"
+    ' 2>&1)
+
+    [[ "$result" == "0|unset" ]]
+}
+
+unittest::case::libraries-after-clear() {
+    local result
+
+    result=$(fixture::run '
+        bpm::include inherit
+        inherit::libraries colors
+        inherit::clear
+        inherit::libraries log
+        echo "$INHERIT_LIBRARIES"
+        bash -c '\''type colors::count &> /dev/null || log::info ok'\''
+    ' 2>&1)
+
+    [[ "$result" == "log"$'\n'"INFO: ok" ]]
+}

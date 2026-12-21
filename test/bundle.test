@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+
+# bpm and the library are sourced from paths ShellCheck can not follow.
+# shellcheck disable=SC1091
+. bpm
+bpm::include unittest
+unittest::run
+
+unittest::setup() {
+    . fixtures/project
+
+    tempDir=$(mktemp -d "${TMPDIR:-/tmp}/inherit-test.XXXXXX") || return 1
+    project="$tempDir/project"
+    fixture::makeProject "$project"
+    unset BASH_ENV INHERIT_BPM INHERIT_LIBRARIES INHERIT_PREVIOUS_BASH_ENV
+
+    # A script that uses inherit, bundled with "bpm bundle". It runs
+    # without bpm, so only bash is on PATH.
+    printf '%s\n' '[dependencies]' 'inherit=*' 'colors=*' > "$project/bpm.ini"
+    cat > "$project/script" <<'SCRIPT'
+#!/usr/bin/env bash
+. bpm
+bpm::include inherit
+bpm::include colors
+inherit::libraries colors
+echo "libraries $?|${BASH_ENV-unset}|${INHERIT_LIBRARIES-unset}"
+inherit::functions 'colors::*' 'log::*' 'array::*' 'string::*' 'assign::*' 'is::*'
+echo "functions $?"
+inherit::variables 'COLORS_*'
+echo "variables $?"
+bash -c 'colors::red; echo "$COLORS_RED|${COLORS_LIST-unset}"'
+SCRIPT
+    (cd "$project" && bpm bundle -o bundled script) || return 1
+    mkdir "$tempDir/bin"
+    ln -s "$(type -P bash)" "$tempDir/bin/bash"
+}
+
+unittest::teardown() {
+    rm -rf "$tempDir"
+}
+
+unittest::case::bundle-has-no-bpm() {
+    # The bundle does not load bpm.
+    ! grep -q '^\. bpm' "$project/bundled"
+}
+
+unittest::case::libraries-fails-functions-work() {
+    local result
+
+    result=$(cd / && PATH=$tempDir/bin bash "$project/bundled" 2> "$tempDir/stderr")
+
+    # The array can not be exported, so the child does not have it.
+    [[ "$result" == "libraries 2|unset|unset"$'\n'"functions 0"$'\n'"variables 0"$'\n'"INFO: red"$'\n'"red|unset" ]] && grep -q 'bpm bundle' "$tempDir/stderr"
+}
