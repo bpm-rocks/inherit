@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# Loader for BASH_ENV, set by inherit::libraries in libinherit. Bash runs
+# this file when a non-interactive shell starts. It is not meant to be run
+# or sourced by hand.
+#
+# 1. The BASH_ENV from before inherit::libraries, kept in
+#    INHERIT_PREVIOUS_BASH_ENV, runs first.
+# 2. bpm is loaded from INHERIT_BPM.
+# 3. Each library in INHERIT_LIBRARIES (names separated by spaces) is loaded
+#    with bpm::include, which also loads the libraries it needs.
+#
+# This runs in the new shell's global scope, so it only uses variables that
+# start with "inherit_" and removes them at the end. The guard variable
+# stops it from running itself again, such as when the previous BASH_ENV is
+# another copy of this file.
+
+if [[ -z "${inherit_loading-}" ]]; then
+    inherit_loading=true
+
+    if [[ -n "${INHERIT_PREVIOUS_BASH_ENV-}" ]]; then
+        # The file is chosen by the user at run time.
+        # shellcheck disable=SC1090
+        . "$INHERIT_PREVIOUS_BASH_ENV"
+    fi
+
+    # The path is only known at run time.
+    # shellcheck disable=SC1090
+    if [[ -n "${INHERIT_BPM-}" ]] && . "$INHERIT_BPM"; then
+        # Split on single spaces without word splitting, so the result does
+        # not depend on IFS and nothing is expanded as a file name.
+        inherit_list=${INHERIT_LIBRARIES-}
+
+        while [[ -n "$inherit_list" ]]; do
+            inherit_library=${inherit_list%% *}
+            inherit_list=${inherit_list#"$inherit_library"}
+            inherit_list=${inherit_list# }
+
+            if [[ -n "$inherit_library" ]]; then
+                bpm::include "$inherit_library" || echo "inherit: can not load library: $inherit_library" >&2
+            fi
+        done
+    else
+        echo "inherit: can not load bpm from INHERIT_BPM: ${INHERIT_BPM-}" >&2
+    fi
+
+    unset inherit_library inherit_list inherit_loading
+fi
