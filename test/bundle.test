@@ -2,6 +2,8 @@
 
 # bpm and the library are sourced from paths ShellCheck can not follow.
 # shellcheck disable=SC1091
+# The scripts in single quotes run in other shells on purpose.
+# shellcheck disable=SC2016
 . bpm
 bpm::include unittest
 unittest::run

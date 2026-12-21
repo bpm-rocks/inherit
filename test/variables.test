@@ -2,6 +2,8 @@
 
 # bpm and the library are sourced from paths ShellCheck can not follow.
 # shellcheck disable=SC1091
+# The scripts in single quotes run in other shells on purpose.
+# shellcheck disable=SC2016
 . bpm
 bpm::include unittest
 unittest::run
@@ -120,7 +122,6 @@ unittest::case::pattern-matches-nothing() {
 
 unittest::case::pattern-is-not-run() {
     # The single quotes are on purpose: the code must not run.
-    # shellcheck disable=SC2016
     if inherit::variables 'z[$(touch "$tempDir/ran")]' '$(touch "$tempDir/ran")'; then
         return 1
     fi
