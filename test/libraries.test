@@ -1,0 +1,281 @@
+#!/usr/bin/env bash
+
+# bpm and the library are sourced from paths ShellCheck can not follow.
+# shellcheck disable=SC1091
+# The scripts in single quotes run in other shells on purpose.
+# shellcheck disable=SC2016
+. bpm
+bpm::include unittest
+unittest::run
+
+unittest::setup() {
+    . fixtures/project
+
+    tempDir=$(mktemp -d "${TMPDIR:-/tmp}/inherit-test.XXXXXX") || return 1
+
+    # The space checks that BASH_ENV works with spaces in the path.
+    project="$tempDir/a project"
+    fixture::makeProject "$project"
+
+    # Start like a new process would, without these.
+    unset BASH_ENV INHERIT_BPM INHERIT_LIBRARIES INHERIT_PREVIOUS_BASH_ENV
+}
+
+unittest::teardown() {
+    rm -rf "$tempDir"
+}
+
+unittest::case::functions-and-variables() {
+    local result
+
+    result=$(fixture::run '
+        bpm::include inherit
+        bpm::include colors
+        inherit::libraries colors
+        bash -c '\''colors::red; colors::count; echo "$COLORS_RED"'\''
+    ' 2>&1)
+
+    # The array is there too, because the library is loaded again.
+    [[ "$result" == "INFO: red"$'\n'"3"$'\n'"red" ]]
+}
+
+unittest::case::dependencies() {
+    local result
+
+    # log::info needs array and string, which log loads.
+    result=$(fixture::run '
+        bpm::include inherit
+        inherit::libraries log
+        bash -c '\''log::info "a  b"; string::trim x "  c  "; echo "[$x]"'\''
+    ' 2>&1)
+
+    [[ "$result" == "INFO: a  b"$'\n'"[c]" ]]
+}
+
+unittest::case::xargs() {
+    local result
+
+    result=$(fixture::run '
+        bpm::include inherit
+        inherit::libraries colors
+        printf "%s\n" one two | xargs -n 1 bash -c '\''log::info "$1 $COLORS_RED"'\'' _
+    ' 2>&1)
+
+    [[ "$result" == "INFO: one red"$'\n'"INFO: two red" ]]
+}
+
+unittest::case::find-exec() {
+    local result
+
+    touch "$tempDir/file.txt"
+    result=$(fixture::run '
+        bpm::include inherit
+        inherit::libraries colors
+        find .. -name "*.txt" -exec bash -c '\''log::info "${1##*/} $(colors::count)"'\'' _ {} \;
+    ' 2>&1)
+
+    [[ "$result" == "INFO: file.txt 3" ]]
+}
+
+unittest::case::script-file-and-grandchild() {
+    local result
+
+    printf '%s\n' '#!/usr/bin/env bash' 'bash -c "log::info deep"' > "$tempDir/child"
+    chmod 755 "$tempDir/child"
+    result=$(fixture::run "
+        bpm::include inherit
+        inherit::libraries log
+        cd /
+        '$tempDir/child'
+    " 2>&1)
+
+    [[ "$result" == "INFO: deep" ]]
+}
+
+unittest::case::loads-library-not-yet-included() {
+    local result
+
+    # From the project folder, bpm::include finds colors in bpm-modules.
+    result=$(fixture::run '
+        bpm::include inherit
+        inherit::libraries colors || exit 1
+        colors::count
+    ' 2>&1)
+
+    [[ "$result" == "3" ]]
+}
+
+unittest::case::previous-bash-env-runs-first() {
+    local result
+
+    printf '%s\n' 'if type colors::red &> /dev/null; then echo late; else echo first; fi' > "$tempDir/previous"
+    BASH_ENV=$tempDir/previous
+    export BASH_ENV
+    result=$(fixture::run '
+        bpm::include inherit
+        inherit::libraries colors
+        echo "$INHERIT_PREVIOUS_BASH_ENV"
+        bash -c '\''colors::count'\''
+    ' 2>&1)
+
+    # The script itself also ran the previous BASH_ENV when it started.
+    [[ "$result" == "first"$'\n'"$tempDir/previous"$'\n'"first"$'\n'"3" ]]
+}
+
+unittest::case::unexported-bash-env-is-not-kept() {
+    local result
+
+    result=$(fixture::run '
+        BASH_ENV=/nowhere
+        bpm::include inherit
+        inherit::libraries colors
+        echo "${INHERIT_PREVIOUS_BASH_ENV-unset}"
+    ' 2>&1)
+
+    [[ "$result" == "unset" ]]
+}
+
+unittest::case::second-call-appends() {
+    local result
+
+    printf '%s\n' 'echo previous' > "$tempDir/previous"
+    BASH_ENV=$tempDir/previous
+    export BASH_ENV
+    result=$(fixture::run '
+        bpm::include inherit
+        inherit::libraries colors log > /dev/null
+        inherit::libraries log string colors
+        echo "$INHERIT_LIBRARIES|$INHERIT_PREVIOUS_BASH_ENV"
+        bash -c '\''string::trim x " y "; echo "$x"'\''
+    ' 2>&1)
+
+    [[ "$result" == "previous"$'\n'"colors log string|$tempDir/previous"$'\n'"previous"$'\n'"y" ]]
+}
+
+unittest::case::no-loop-when-called-in-child() {
+    local result
+
+    # The child is started with BASH_ENV set to the loader and calls
+    # inherit::libraries again. The previous BASH_ENV must not become the
+    # loader.
+    result=$(fixture::run '
+        bpm::include inherit
+        inherit::libraries inherit colors
+        bash -c '\''inherit::libraries log; echo "${INHERIT_PREVIOUS_BASH_ENV-unset}|$INHERIT_LIBRARIES"; bash -c "colors::count"'\''
+    ' 2>&1)
+
+    [[ "$result" == "unset|inherit colors log"$'\n'"3" ]]
+}
+
+unittest::case::no-loop-when-previous-is-loader() {
+    local result
+
+    # Even when the previous BASH_ENV is the loader itself, it does not run
+    # itself again.
+    result=$(fixture::run '
+        bpm::include inherit
+        inherit::libraries colors
+        export INHERIT_PREVIOUS_BASH_ENV=$BASH_ENV
+        bash -c '\''colors::count'\''
+    ' 2>&1)
+
+    [[ "$result" == "3" ]]
+}
+
+unittest::case::no-names() {
+    local result
+
+    result=$(fixture::run '
+        bpm::include inherit
+        inherit::libraries
+        echo "$?|${BASH_ENV-unset}"
+    ' 2> /dev/null)
+
+    [[ "$result" == "1|unset" ]]
+}
+
+unittest::case::invalid-names-are-not-run() {
+    local result
+
+    result=$(fixture::run '
+        bpm::include inherit
+        inherit::libraries colors '\''z[$(touch ran)]'\''
+        echo "$?|${BASH_ENV-unset}|${INHERIT_LIBRARIES-unset}"
+        inherit::libraries "a b"
+        echo "$?"
+        inherit::libraries ""
+        echo "$?"
+        inherit::libraries "*"
+        echo "$?"
+    ' 2> /dev/null)
+
+    [[ "$result" == "1|unset|unset"$'\n'"1"$'\n'"1"$'\n'"1" && ! -e "$project/ran" ]]
+}
+
+unittest::case::unknown-library() {
+    local result
+
+    result=$(fixture::run '
+        bpm::include inherit
+        inherit::libraries colors no-such-library
+        echo "$?|${BASH_ENV-unset}|${INHERIT_LIBRARIES-unset}"
+    ' 2> /dev/null)
+
+    [[ "$result" == "1|unset|unset" ]]
+}
+
+unittest::case::bpm-not-on-path() {
+    local result
+
+    result=$(fixture::run '
+        bpm::include inherit
+        PATH=/nowhere
+        inherit::libraries colors
+        echo "$?|${BASH_ENV-unset}"
+    ' 2> /dev/null)
+
+    [[ "$result" == "2|unset" ]]
+}
+
+unittest::case::dollar-in-loader-path() {
+    local result
+
+    # Bash would expand $b in BASH_ENV.
+    mv "$project" "$tempDir/a\$b"
+    project=$tempDir/a\$b
+    result=$(fixture::run '
+        bpm::include inherit
+        inherit::libraries colors
+        echo "$?|${BASH_ENV-unset}"
+    ' 2> /dev/null)
+
+    [[ "$result" == "2|unset" ]]
+}
+
+unittest::case::unexported-bash-env-with-x-is-not-kept() {
+    local result
+
+    # The x in the value must not look like the export attribute.
+    result=$(fixture::run '
+        BASH_ENV="/x x"
+        bpm::include inherit
+        inherit::libraries colors
+        echo "${INHERIT_PREVIOUS_BASH_ENV-unset}"
+    ' 2>&1)
+
+    [[ "$result" == "unset" ]]
+}
+
+unittest::case::dollar-in-previous-bash-env() {
+    local result
+
+    # Bash would expand this, the bash-env file would not.
+    result=$(fixture::run '
+        export BASH_ENV='\''$HOME/env'\''
+        bpm::include inherit
+        inherit::libraries colors
+        echo "$?|$BASH_ENV|${INHERIT_LIBRARIES-unset}"
+    ' 2> /dev/null)
+
+    [[ "$result" == "2|\$HOME/env|unset" ]]
+}

@@ -1,0 +1,125 @@
+#!/usr/bin/env bash
+
+# bpm and the library are sourced from paths ShellCheck can not follow.
+# shellcheck disable=SC1091
+# The scripts in single quotes run in other shells on purpose.
+# shellcheck disable=SC2016
+. bpm
+bpm::include unittest
+unittest::run
+
+unittest::setup() {
+    . ../libinherit
+
+    tempDir=$(mktemp -d "${TMPDIR:-/tmp}/inherit-test.XXXXXX") || return 1
+
+    # These are only called by the child shells, which ShellCheck can not
+    # see.
+    # shellcheck disable=SC2317,SC2329
+    sample::echo() {
+        echo "sample: $*"
+    }
+
+    # shellcheck disable=SC2317,SC2329
+    sample::twice() {
+        sample::echo "$1"
+        sample::echo "$1"
+    }
+
+    # shellcheck disable=SC2317,SC2329
+    other::thing() {
+        echo "other"
+    }
+}
+
+unittest::teardown() {
+    rm -rf "$tempDir"
+}
+
+unittest::case::bash-c() {
+    local result
+
+    inherit::functions 'sample::*'
+    result=$(bash -c 'sample::twice hi')
+
+    [[ "$result" == "sample: hi"$'\n'"sample: hi" ]]
+}
+
+unittest::case::only-matching-functions() {
+    inherit::functions 'sample::*'
+
+    if bash -c 'other::thing' 2> /dev/null; then
+        return 1
+    fi
+}
+
+unittest::case::several-patterns() {
+    local result
+
+    inherit::functions 'sample::echo' 'other::*'
+    result=$(bash -c 'sample::echo a; other::thing')
+
+    [[ "$result" == "sample: a"$'\n'"other" ]]
+}
+
+unittest::case::xargs() {
+    local result
+
+    inherit::functions 'sample::*'
+    result=$(printf '%s\n' one two | xargs -n 1 bash -c 'sample::echo "$1"' _)
+
+    [[ "$result" == "sample: one"$'\n'"sample: two" ]]
+}
+
+unittest::case::find-exec() {
+    local result
+
+    touch "$tempDir/file.txt"
+    inherit::functions 'sample::*'
+    result=$(find "$tempDir" -name '*.txt' -exec bash -c 'sample::echo "${1##*/}"' _ {} \;)
+
+    [[ "$result" == "sample: file.txt" ]]
+}
+
+unittest::case::grandchild() {
+    local result
+
+    inherit::functions 'sample::*'
+    result=$(bash -c 'bash -c "sample::echo deep"')
+
+    [[ "$result" == "sample: deep" ]]
+}
+
+unittest::case::no-patterns() {
+    if inherit::functions; then
+        return 1
+    fi
+}
+
+unittest::case::empty-pattern() {
+    if inherit::functions ''; then
+        return 1
+    fi
+}
+
+unittest::case::pattern-matches-nothing() {
+    local result
+
+    if inherit::functions 'nothing::*' 'sample::*'; then
+        return 1
+    fi
+
+    # The other pattern was still used.
+    result=$(bash -c 'sample::echo still')
+
+    [[ "$result" == "sample: still" ]]
+}
+
+unittest::case::pattern-is-not-run() {
+    # The single quotes are on purpose: the code must not run.
+    if inherit::functions 'z[$(touch "$tempDir/ran")]' '$(touch "$tempDir/ran")'; then
+        return 1
+    fi
+
+    [[ ! -e "$tempDir/ran" ]]
+}

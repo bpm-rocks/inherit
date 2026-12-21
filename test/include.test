@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+
+# bpm is found on PATH at runtime, so ShellCheck can not follow it.
+# shellcheck disable=SC1091
+# The scripts in single quotes run in other shells on purpose.
+# shellcheck disable=SC2016
+. bpm
+bpm::include unittest
+unittest::run
+
+# Each test gets a new project that installs this working copy as a folder
+# dependency with "bpm install", so the library is loaded the way users load
+# it. log and the libraries it needs are copied from this repository's
+# bpm-modules folder, so nothing is downloaded.
+unittest::setup() {
+    local name
+
+    projectDir=$(mktemp -d) || return 1
+    mkdir "$projectDir/home" "$projectDir/inherit" || return 1
+    cp ../bpm.ini ../libinherit ../bash-env "$projectDir/inherit/" || return 1
+    printf '[dependencies]\n' > "$projectDir/bpm.ini" || return 1
+
+    for name in is assign strict array string log; do
+        cp -R "../bpm-modules/$name" "$projectDir/" || return 1
+        printf '%s=./%s\n' "$name" "$name" >> "$projectDir/bpm.ini" || return 1
+    done
+
+    printf 'inherit=./inherit\n' >> "$projectDir/bpm.ini" || return 1
+    printf '%s\n' '#!/usr/bin/env bash' '. bpm' 'bpm::include inherit' 'bpm::include log' 'inherit::libraries log' 'echo "libraries $?"' 'bash -c '\''log::info "child $1"'\'' _ one' > "$projectDir/script" || return 1
+    (cd "$projectDir" && HOME="$projectDir/home" bpm install > /dev/null 2>&1)
+}
+
+unittest::teardown() {
+    rm -rf "${projectDir:?}"
+}
+
+unittest::case::bpm-include-and-child-process() {
+    local result
+
+    result=$(cd "$projectDir" && HOME="$projectDir/home" "$BASH" ./script 2>&1)
+    [[ "$result" == "libraries 0"$'\n'"INFO: child one" ]]
+}
+
+unittest::case::loading-runs-no-commands() {
+    local result
+
+    # Without PATH, any external command would fail and print an error.
+    result=$(PATH="" "$BASH" -c '. ../libinherit' 2>&1) || return 1
+    [[ -z "$result" ]]
+}
+
+unittest::case::loading-does-not-load-bpm() {
+    PATH="" "$BASH" -c '. ../libinherit && declare -F inherit::libraries > /dev/null && ! declare -F bpm::include > /dev/null'
+}
+
+unittest::case::libraries-needs-bpm() {
+    local result
+
+    # Loaded without bpm: inherit::libraries returns 2 and changes nothing,
+    # inherit::functions still works.
+    result=$(PATH="" "$BASH" -c '. ../libinherit; f() { echo "f ok"; }; inherit::libraries log; echo "$? ${BASH_ENV-unset}"; inherit::functions f && "$1" -c f' _ "$BASH" 2> /dev/null) || return 1
+    [[ "$result" == "2 unset"$'\n'"f ok" ]]
+}
+
+unittest::case::bpm-bundle-accepts-the-library() {
+    local result
+
+    printf '%s\n' '#!/usr/bin/env bash' '. bpm' 'bpm::include inherit' 'bpm::include log' 'inherit::libraries log' 'echo "libraries $?"' "inherit::functions 'log::*' 'array::*' 'string::*' 'assign::*' 'is::*'" 'bash -c '\''log::info "child $1"'\'' _ one' > "$projectDir/script" || return 1
+    (cd "$projectDir" && HOME="$projectDir/home" bpm bundle -o bundled script > /dev/null 2>&1) || return 1
+    ! grep -q '^\. bpm' "$projectDir/bundled" || return 1
+    [[ "$(type -P bpm)" != "${BASH%/*}/bpm" ]] || return 1
+    # Only the folder with Bash, which the child process needs, is added.
+    result=$(cd / && PATH="${BASH%/*}:/bin:/usr/bin" "$BASH" "$projectDir/bundled" 2> /dev/null) || return 1
+    [[ "$result" == "libraries 2"$'\n'"INFO: child one" ]]
+}

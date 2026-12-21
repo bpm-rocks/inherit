@@ -1,0 +1,367 @@
+#!/usr/bin/env bash
+# Share bpm libraries, functions and variables with new Bash processes.
+# This file only defines things; load it with `bpm::include inherit`.
+
+# The file that `inherit::libraries` puts in `BASH_ENV`. It is shipped next to
+# this file. bpm's include wrapper changes to the package's folder before
+# loading this file, so a relative BASH_SOURCE is resolved against $PWD.
+# Inside a bundle made by "bpm bundle", BASH_SOURCE is the bundle and there
+# is no such file; `inherit::libraries` checks for that. This only sets
+# variables, so loading the library runs no commands.
+INHERIT_LOADER=${BASH_SOURCE[0]-}
+
+if [[ "$INHERIT_LOADER" == */* ]]; then
+    INHERIT_LOADER=${INHERIT_LOADER%/*}
+else
+    INHERIT_LOADER=.
+fi
+
+if [[ "$INHERIT_LOADER" == . ]]; then
+    INHERIT_LOADER=$PWD
+elif [[ "$INHERIT_LOADER" != /* ]]; then
+    INHERIT_LOADER=$PWD/${INHERIT_LOADER#./}
+fi
+
+INHERIT_LOADER=${INHERIT_LOADER%/}/bash-env
+
+
+# Internal. Determine if `BASH_ENV` is set, exported and not inherit's own
+# loader. A `BASH_ENV` that is not exported does not reach new processes.
+#
+# Returns true (0) when it is, false (1) otherwise.
+inherit::_isExportedBashEnv() {
+    local inheritFlags
+
+    [[ -n "${BASH_ENV-}" && "$BASH_ENV" != "$INHERIT_LOADER" ]] || return 1
+    inheritFlags=$(declare -p BASH_ENV 2> /dev/null)
+    inheritFlags=${inheritFlags#declare -}
+    inheritFlags=${inheritFlags%% *}
+    [[ "$inheritFlags" == *x* ]]
+}
+
+
+# Stops new Bash processes from loading the libraries that
+# `inherit::libraries` set up. `BASH_ENV` gets back the value it had before
+# the first call to `inherit::libraries` (or is unset when none was
+# exported), and `INHERIT_LIBRARIES`, `INHERIT_PREVIOUS_BASH_ENV` and
+# `INHERIT_BPM` are unset.
+#
+# `BASH_ENV` is only changed when it still points at inherit's loader, so a
+# `BASH_ENV` that you set afterwards is kept. Functions and variables exported
+# with `inherit::functions` and `inherit::variables` stay exported; use
+# `export -n` or `export -fn` for those.
+#
+# Examples
+#
+#   inherit::libraries log
+#   bash -c 'log::info "This works"'
+#   inherit::clear
+#   bash -c 'log::info "This fails"'
+#
+# Returns true (0).
+inherit::clear() {
+    if [[ -n "${INHERIT_LIBRARIES+set}" && "${BASH_ENV-}" == "$INHERIT_LOADER" ]]; then
+        if [[ -n "${INHERIT_PREVIOUS_BASH_ENV+set}" ]]; then
+            BASH_ENV=$INHERIT_PREVIOUS_BASH_ENV
+            export BASH_ENV
+        else
+            unset BASH_ENV
+        fi
+    fi
+
+    unset INHERIT_BPM INHERIT_LIBRARIES INHERIT_PREVIOUS_BASH_ENV
+}
+
+
+# Exports every function whose name matches one of the glob patterns, so
+# child Bash processes have them. This includes `bash -c`, scripts and
+# commands started by `xargs` or `find -exec`, as long as they are Bash.
+#
+# $@ - Glob patterns, such as `log::*`. Quote them so the shell does not
+#      expand them as file names.
+#
+# Only functions that exist when this is called are exported. Exported
+# functions are passed in the environment and only Bash reads them. Some
+# shells, such as dash as `sh`, drop them, so a Bash started by those does
+# not get them. Bash in POSIX mode (`bash --posix`) reports an error for
+# names that are not plain words, such as `log::info`.
+# A function that calls other functions needs those exported as well, and
+# global variables it uses are not copied; `inherit::libraries` loads whole
+# libraries instead.
+#
+# The patterns are only compared with the names that `declare -F` lists, so
+# nothing in a pattern is run or evaluated.
+#
+# Examples
+#
+#   # log::info needs functions from array, string, assign and is.
+#   inherit::functions 'log::*' 'array::*' 'string::*' 'assign::*' 'is::*'
+#   find . -name '*.txt' -exec bash -c 'log::info "Found $1"' _ {} \;
+#
+# Returns true (0) when every pattern matched at least one function. Returns
+# false (1) when no pattern was given, a pattern is empty or a pattern
+# matched no function. Functions matched by the other patterns are still
+# exported.
+inherit::functions() {
+    local inheritFunctionsFound inheritFunctionsLine inheritFunctionsList \
+        inheritFunctionsName inheritFunctionsPattern inheritFunctionsResult
+
+    if [[ "$#" -eq 0 ]]; then
+        return 1
+    fi
+
+    inheritFunctionsResult=0
+
+    for inheritFunctionsPattern in "$@"; do
+        if [[ -z "$inheritFunctionsPattern" ]]; then
+            inheritFunctionsResult=1
+            continue
+        fi
+
+        inheritFunctionsFound=false
+
+        # Lines look like "declare -f NAME" or "declare -fx NAME".
+        inheritFunctionsList=$(declare -F)$'\n'
+
+        while [[ -n "$inheritFunctionsList" ]]; do
+            inheritFunctionsLine=${inheritFunctionsList%%$'\n'*}
+            inheritFunctionsList=${inheritFunctionsList#*$'\n'}
+            inheritFunctionsName=${inheritFunctionsLine#declare -f* }
+
+            # The pattern is meant to be used as a glob.
+            # shellcheck disable=SC2053
+            if [[ -n "$inheritFunctionsLine" && "$inheritFunctionsName" == $inheritFunctionsPattern ]]; then
+                # The function named by the value is exported, on purpose.
+                # shellcheck disable=SC2163
+                export -f -- "$inheritFunctionsName" || return 1
+                inheritFunctionsFound=true
+            fi
+        done
+
+        if ! $inheritFunctionsFound; then
+            inheritFunctionsResult=1
+        fi
+    done
+
+    return "$inheritFunctionsResult"
+}
+
+
+# Makes every new non-interactive Bash process load these bpm libraries,
+# with their functions, their global variables (arrays too) and the
+# libraries they need, in the right order. This covers `bash -c`, Bash
+# scripts and Bash started by `xargs`, `find -exec` and similar commands.
+# Subshells, such as `$(...)` and `( ... )`, already have everything and do
+# not need this.
+#
+# $@ - Names of bpm libraries, such as `log`.
+#
+# The libraries are loaded here first with `bpm::include`, so a name that
+# can not be loaded is reported now and not in every child. Include them in
+# the script before calling this, as in the example: for a library that is
+# not loaded yet, `bpm::include` searches from the current directory. Then
+# these are exported:
+#
+# * `BASH_ENV` - set to the `bash-env` file in this package. Bash runs that
+#   file when a non-interactive shell starts.
+# * `INHERIT_LIBRARIES` - the library names, separated by spaces. Calling
+#   this again adds names that are not in the list yet.
+# * `INHERIT_BPM` - full path of `bpm`, found on `PATH` now.
+# * `INHERIT_PREVIOUS_BASH_ENV` - the exported `BASH_ENV` from before the
+#   first call, if there was one. The `bash-env` file runs it first, so it
+#   keeps working. Set `BASH_ENV` before the first call; changes made to it
+#   later are lost.
+#
+# The `bash-env` file loads `bpm` from `INHERIT_BPM` and then includes each
+# library with `bpm::include`, which looks for it starting at this
+# package's folder (normally the same `bpm-modules` folder as the libraries
+# the script uses), then in `~/.bpm` and the system folders.
+#
+# This needs bpm 2: the script must have loaded bpm (`. bpm`), and the
+# libraries' dependencies come from their `bpm.ini` files. A script made by
+# `bpm bundle` has no `bpm` and no library files that a new process could
+# load, so this returns 2 there and changes nothing. Use
+# `inherit::functions` and `inherit::variables` instead.
+#
+# Examples
+#
+#   . bpm
+#   bpm::include inherit
+#   bpm::include log
+#   inherit::libraries log
+#
+#   # Each "bash" here has log::info and the libraries it needs.
+#   printf '%s\n' one two | xargs -n 1 bash -c 'log::info "Got $1"' _
+#
+# Returns true (0) on success. Returns false (1) when no name is given, a
+# name has characters other than letters, numbers, `_` and `-`, or a library
+# can not be loaded. Returns 2 when bpm is not loaded (as in a bundle),
+# when the `bash-env` file is missing, when `bpm` is not on `PATH`, or when the path of the `bash-env` file or the exported
+# `BASH_ENV` has `$` or a backquote in it (Bash expands those in `BASH_ENV`,
+# the `bash-env` file does not). `BASH_ENV` and the `INHERIT_` variables are
+# not changed when this does not return 0.
+inherit::libraries() {
+    local inheritBpm inheritLibrary inheritList
+
+    if [[ "$#" -eq 0 ]]; then
+        echo "inherit::libraries: no library names given." >&2
+
+        return 1
+    fi
+
+    # The names are written to a variable that the bash-env file splits on
+    # spaces and they are passed to bpm::include, which only takes these
+    # characters.
+    for inheritLibrary in "$@"; do
+        if [[ -z "$inheritLibrary" || "$inheritLibrary" == *[!a-zA-Z0-9_-]* ]]; then
+            printf 'inherit::libraries: invalid library name: %s\n' "$inheritLibrary" >&2
+
+            return 1
+        fi
+    done
+
+    # A bundle made by "bpm bundle" has no bpm::include, and its
+    # BASH_SOURCE is the bundle, which has no bash-env file next to it.
+    if ! declare -F bpm::include > /dev/null || [[ ! -f "$INHERIT_LOADER" ]]; then
+        echo "inherit::libraries: bpm is not loaded (as in a script made by \"bpm bundle\") or the bash-env file is missing, so new Bash processes can not load libraries. Load bpm first with \". bpm\", or use inherit::functions and inherit::variables instead." >&2
+
+        return 2
+    fi
+
+    inheritBpm=$(type -P bpm) || inheritBpm=
+
+    if [[ -z "$inheritBpm" ]]; then
+        echo "inherit::libraries: bpm is not on PATH, so new Bash processes can not load libraries." >&2
+
+        return 2
+    fi
+
+    if [[ "$inheritBpm" != /* ]]; then
+        inheritBpm=$PWD/$inheritBpm
+    fi
+
+    # Bash expands $(...), `...` and $VAR in BASH_ENV, so such a path would
+    # run code or name another file.
+    if [[ "$INHERIT_LOADER" == *[\$\`]* ]]; then
+        printf 'inherit::libraries: can not use a BASH_ENV path with $ or a backquote: %s\n' "$INHERIT_LOADER" >&2
+
+        return 2
+    fi
+
+    # The bash-env file uses the previous BASH_ENV as a plain file name.
+    if [[ -z "${INHERIT_LIBRARIES+set}" ]] && inherit::_isExportedBashEnv && [[ "$BASH_ENV" == *[\$\`]* ]]; then
+        printf 'inherit::libraries: can not keep a BASH_ENV with $ or a backquote: %s\n' "$BASH_ENV" >&2
+
+        return 2
+    fi
+
+    for inheritLibrary in "$@"; do
+        if ! bpm::include "$inheritLibrary"; then
+            printf 'inherit::libraries: can not load library: %s\n' "$inheritLibrary" >&2
+
+            return 1
+        fi
+    done
+
+    # Only save BASH_ENV the first time. Afterwards it is inherit's loader,
+    # maybe from another copy of this package, and saving it would lose the
+    # original one.
+    if [[ -z "${INHERIT_LIBRARIES+set}" ]]; then
+        unset INHERIT_PREVIOUS_BASH_ENV
+
+        if inherit::_isExportedBashEnv; then
+            INHERIT_PREVIOUS_BASH_ENV=$BASH_ENV
+            export INHERIT_PREVIOUS_BASH_ENV
+        fi
+    fi
+
+    inheritList=${INHERIT_LIBRARIES-}
+
+    for inheritLibrary in "$@"; do
+        if [[ " $inheritList " != *" $inheritLibrary "* ]]; then
+            inheritList=${inheritList:+$inheritList }$inheritLibrary
+        fi
+    done
+
+    INHERIT_BPM=$inheritBpm
+    INHERIT_LIBRARIES=$inheritList
+    BASH_ENV=$INHERIT_LOADER
+    export BASH_ENV INHERIT_BPM INHERIT_LIBRARIES
+}
+
+
+# Exports every variable whose name matches one of the glob patterns, so
+# child processes have them.
+#
+# $@ - Glob patterns, such as `LOG_*`. Quote them so the shell does not
+#      expand them as file names.
+#
+# Bash can not export arrays (normal or associative), so arrays are skipped.
+# Values are copied as they are now; later changes are exported too, because
+# the variable stays exported. Unlike exported functions, exported variables
+# reach every program, not only Bash.
+#
+# The patterns are only compared with the names that `compgen -v` lists, so
+# nothing in a pattern is run or evaluated.
+#
+# Examples
+#
+#   inherit::libraries log
+#   LOG_COLOR=true
+#   inherit::variables 'LOG_*'
+#   bash -c 'log::info "In color"'
+#
+# Returns true (0) when every pattern matched at least one variable that is
+# not an array. Returns false (1) when no pattern was given, a pattern is
+# empty or a pattern matched no such variable. Variables matched by the
+# other patterns are still exported.
+inherit::variables() {
+    local inheritVariablesFlags inheritVariablesFound inheritVariablesList \
+        inheritVariablesName inheritVariablesPattern inheritVariablesResult
+
+    if [[ "$#" -eq 0 ]]; then
+        return 1
+    fi
+
+    inheritVariablesResult=0
+
+    for inheritVariablesPattern in "$@"; do
+        if [[ -z "$inheritVariablesPattern" ]]; then
+            inheritVariablesResult=1
+            continue
+        fi
+
+        inheritVariablesFound=false
+        inheritVariablesList=$(compgen -v)$'\n'
+
+        while [[ -n "$inheritVariablesList" ]]; do
+            inheritVariablesName=${inheritVariablesList%%$'\n'*}
+            inheritVariablesList=${inheritVariablesList#*$'\n'}
+
+            # The pattern is meant to be used as a glob. The local
+            # variables of this function are not the caller's, so they are
+            # skipped.
+            # shellcheck disable=SC2053
+            if [[ -n "$inheritVariablesName" && "$inheritVariablesName" == $inheritVariablesPattern && "$inheritVariablesName" != inheritVariables* ]]; then
+                # "declare -p" starts with the attributes, such as
+                # "declare -a" for arrays or "declare --" for none.
+                inheritVariablesFlags=$(declare -p -- "$inheritVariablesName" 2> /dev/null)
+                inheritVariablesFlags=${inheritVariablesFlags#declare -}
+                inheritVariablesFlags=${inheritVariablesFlags%% *}
+
+                if [[ "$inheritVariablesFlags" != *[aA]* ]]; then
+                    # The variable named by the value is exported, on purpose.
+                    # shellcheck disable=SC2163
+                    export -- "$inheritVariablesName" || return 1
+                    inheritVariablesFound=true
+                fi
+            fi
+        done
+
+        if ! $inheritVariablesFound; then
+            inheritVariablesResult=1
+        fi
+    done
+
+    return "$inheritVariablesResult"
+}

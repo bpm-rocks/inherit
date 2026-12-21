@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Test fixture: a small library with global variables (one of them an array,
+# which can not be exported) and a dependency on log, listed in bpm.ini.
+
+COLORS_RED=red
+COLORS_LIST=(red green blue)
+
+colors::count() {
+    echo "${#COLORS_LIST[@]}"
+}
+
+colors::red() {
+    log::info "$COLORS_RED"
+}
